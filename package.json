@@ -1,0 +1,23 @@
+{
+  "name": "pdfriendly",
+  "version": "1.0.0",
+  "description": "PDF ve DOCX belgelerinizi kolayca imzalayın, metin ekleyin ve düzenleyin. Tamamen yerel çalışan masaüstü uygulaması — verileriniz sizde kalır.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/latifakgun/pdfriendly.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/latifakgun/pdfriendly/issues"
+  },
+  "homepage": "https://github.com/latifakgun/pdfriendly#readme",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.10.0"
+  }
+}

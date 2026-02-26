@@ -60,7 +60,7 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 20px;
+    padding: 0 12px;
     background: var(--bg-glass);
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
@@ -72,13 +72,13 @@ body {
 .toolbar-right {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
 }
 
 .toolbar-center {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
 }
 
 .logo {
@@ -126,7 +126,7 @@ body {
 }
 
 .tool-btn.small {
-    padding: 6px 10px;
+    padding: 4px 6px;
 }
 
 .tool-btn strong {
@@ -149,7 +149,7 @@ body {
 .toolbar-group {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
 }
 
 /* Font size control */
@@ -187,7 +187,7 @@ body {
 .page-info {
     font-size: 0.85rem;
     color: var(--text-secondary);
-    min-width: 60px;
+    min-width: 44px;
     text-align: center;
 }
 

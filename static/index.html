@@ -253,10 +253,10 @@
                     <p>PDF veya DOCX dosyanızı sürükleyip bırakın<br>ya da seçmek için tıklayın</p>
                     <label class="btn-upload" for="fileInput">
                         Dosya Seç
-                        <input type="file" id="fileInput" accept=".pdf,.docx" hidden>
+                        <input type="file" id="fileInput" accept=".pdf" hidden>
                         <input type="file" id="imageInput" accept="image/*" hidden>
                     </label>
-                    <small class="upload-hint">Desteklenen: PDF, DOCX — Maks. 50 MB</small>
+                    <small class="upload-hint">Desteklenen: Yalnızca PDF — Maks. 50 MB</small>
                 </div>
             </div>
         </div>
@@ -349,6 +349,7 @@
     <!-- ===== Scripts ===== -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.1/fabric.min.js"></script>
+    <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
     <script>
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     </script>

@@ -8,6 +8,7 @@
 // ============================================================
 const state = {
     fileId: null,
+    pdfBytes: null,
     originalExtension: null,
     pdfDoc: null,
     currentPage: 1,
@@ -210,37 +211,54 @@ function initUpload() {
 
 async function uploadFile(file) {
     const ext = file.name.split('.').pop().toLowerCase();
-    if (!['pdf', 'docx'].includes(ext)) {
-        toast('Yalnızca PDF ve DOCX dosyaları desteklenir', 'error');
+    if (ext !== 'pdf') {
+        toast('Yalnızca PDF dosyaları desteklenir', 'error');
         return;
     }
 
-    showLoading(ext === 'docx' ? 'DOCX → PDF dönüştürülüyor...' : 'PDF yükleniyor...');
-
-    const formData = new FormData();
-    formData.append('file', file);
+    showLoading('PDF yükleniyor...');
 
     try {
-        const res = await fetch('/api/upload', { method: 'POST', body: formData });
-        if (!res.ok) {
-            const err = await res.json();
-            throw new Error(err.detail || 'Yükleme hatası');
-        }
-        const data = await res.json();
-        state.fileId = data.file_id;
-        state.totalPages = data.page_count;
-        state.originalExtension = data.original_extension;
-        state.currentFilename = data.filename || file.name;
-        state.currentPage = 1;
-        state.pageAnnotations = {};
+        const reader = new FileReader();
+        reader.onload = async (e) => {
+            try {
+                const buffer = e.target.result;
+                state.pdfBytes = new Uint8Array(buffer); // Keep as Uint8Array
 
-        await loadPDF();
-        showEditor();
+                // pdf-lib ile yükleyip sayfa sayısını alalım (aynı zamanda geçerli mi kontrolü)
+                // Detached ArrayBuffer hatasını önlemek için slice(0) ile kopyasını gönderiyoruz
+                const pdfDoc = await PDFLib.PDFDocument.load(state.pdfBytes.slice(0), { ignoreEncryption: true });
 
-        toast('Belge başarıyla yüklendi');
+                state.fileId = "local_" + Date.now();
+                state.totalPages = pdfDoc.getPageCount();
+                state.originalExtension = '.pdf';
+                state.currentFilename = file.name;
+                state.currentPage = 1;
+                state.pageAnnotations = {};
+
+                await loadPDF();
+                showEditor();
+
+                // Save to IndexedDB (Recent Files local storage equivalent)
+                await _saveRecentFileLocal(state.fileId, state.currentFilename, state.totalPages, state.pdfBytes);
+
+                toast('Belge başarıyla yüklendi');
+            } catch (err) {
+                console.error(err);
+                toast('Yükleme hatası: ' + err.message, 'error');
+            } finally {
+                hideLoading();
+            }
+        };
+        reader.onerror = (err) => {
+            console.error(err);
+            toast('Dosya okuma hatası', 'error');
+            hideLoading();
+        };
+        reader.readAsArrayBuffer(file);
     } catch (err) {
-        toast(err.message, 'error');
-    } finally {
+        console.error(err);
+        toast('Yükleme hatası: ' + err.message, 'error');
         hideLoading();
     }
 }
@@ -291,17 +309,90 @@ function goToHome() {
 }
 
 // ============================================================
-// Recent Files
+// Local DB for Recent Files
 // ============================================================
-async function loadRecentFiles() {
+function getDB() {
+    return new Promise((resolve, reject) => {
+        const req = indexedDB.open('pdfriendly_db', 1);
+        req.onupgradeneeded = e => {
+            const db = e.target.result;
+            if (!db.objectStoreNames.contains('recent')) {
+                db.createObjectStore('recent', { keyPath: 'id' });
+            }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+
+async function _saveRecentFileLocal(id, filename, page_count, pdfBytes) {
     try {
-        const res = await fetch('/api/recent-files');
-        if (res.ok) {
-            state.recentFiles = await res.json();
-        }
+        const db = await getDB();
+        const tx = db.transaction('recent', 'readwrite');
+        const store = tx.objectStore('recent');
+
+        const timestamp = new Date().toISOString();
+        const record = { id, filename, page_count, saved_at: timestamp, pdfBytes };
+        store.put(record);
+
+        // Load recents to memory
+        state.recentFiles = [{ id, file_id: id, filename, page_count, saved_at: timestamp }, ...state.recentFiles.filter(f => f.id !== id)].slice(0, 10);
     } catch (err) {
-        // Silent fail
+        console.error("IndexedDB error", err);
     }
+}
+
+async function _loadRecentFilesLocal() {
+    try {
+        const db = await getDB();
+        return new Promise((resolve) => {
+            const tx = db.transaction('recent', 'readonly');
+            const store = tx.objectStore('recent');
+            const req = store.getAll();
+            req.onsuccess = () => {
+                const files = req.result || [];
+                files.sort((a, b) => new Date(b.saved_at) - new Date(a.saved_at));
+                // Only keep metadata in state, not full bytes
+                resolve(files.map(f => ({
+                    id: f.id,
+                    file_id: f.id,
+                    filename: f.filename,
+                    page_count: f.page_count,
+                    saved_at: f.saved_at
+                })));
+            };
+        });
+    } catch (err) {
+        return [];
+    }
+}
+
+async function _getRecentFileBytesLocal(id) {
+    try {
+        const db = await getDB();
+        return new Promise((resolve) => {
+            const tx = db.transaction('recent', 'readonly');
+            const store = tx.objectStore('recent');
+            const req = store.get(id);
+            req.onsuccess = () => {
+                resolve(req.result ? req.result.pdfBytes : null);
+            };
+        });
+    } catch (err) {
+        return null;
+    }
+}
+
+async function _deleteRecentFileLocal(id) {
+    try {
+        const db = await getDB();
+        const tx = db.transaction('recent', 'readwrite');
+        tx.objectStore('recent').delete(id);
+    } catch (err) { }
+}
+
+async function loadRecentFiles() {
+    state.recentFiles = await _loadRecentFilesLocal();
     renderRecentFiles();
 }
 
@@ -348,14 +439,10 @@ function renderRecentFiles() {
         // Delete button
         card.querySelector('.recent-file-delete').addEventListener('click', async (e) => {
             e.stopPropagation();
-            try {
-                await fetch(`/api/recent-files/${file.id}`, { method: 'DELETE' });
-                state.recentFiles = state.recentFiles.filter(f => f.id !== file.id);
-                renderRecentFiles();
-                toast('Kayıt kaldırıldı');
-            } catch (err) {
-                toast('Silme hatası', 'error');
-            }
+            await _deleteRecentFileLocal(file.id);
+            state.recentFiles = state.recentFiles.filter(f => f.id !== file.id);
+            renderRecentFiles();
+            toast('Kayıt kaldırıldı');
         });
 
         dom.recentFilesList.appendChild(card);
@@ -365,14 +452,14 @@ function renderRecentFiles() {
 async function openRecentFile(file) {
     showLoading('Dosya açılıyor...');
     try {
-        // Verify the PDF still exists
-        const checkRes = await fetch(`/api/pdf/${file.file_id}`, { method: 'HEAD' });
-        if (!checkRes.ok) {
-            toast('Dosya artık mevcut değil — uygulama yeniden başlatılmış olabilir', 'error');
+        const bytes = await _getRecentFileBytesLocal(file.id);
+        if (!bytes) {
+            toast('Dosya artık mevcut değil', 'error');
             hideLoading();
             return;
         }
 
+        state.pdfBytes = new Uint8Array(bytes);
         state.fileId = file.file_id;
         state.totalPages = file.page_count || 1;
         state.originalExtension = '.pdf';
@@ -415,8 +502,9 @@ function escapeHtml(str) {
 // PDF Rendering
 // ============================================================
 async function loadPDF(skipSave = false) {
-    const url = `/api/pdf/${state.fileId}`;
-    state.pdfDoc = await pdfjsLib.getDocument(url).promise;
+    // Instead of fetch /api/pdf, we load directly from Uint8Array
+    // Slice ensures PDF.js Worker doesn't transfer/detach our original ArrayBuffer
+    state.pdfDoc = await pdfjsLib.getDocument({ data: state.pdfBytes.slice(0) }).promise;
     await renderPage(state.currentPage, skipSave);
 }
 
@@ -1373,15 +1461,15 @@ async function saveSignaturePersistent() {
     const name = dom.signatureName.value.trim() || 'İmzam';
 
     try {
-        const res = await fetch('/api/signatures', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, imageData: dataUrl }),
-        });
-        if (!res.ok) throw new Error('Kaydetme hatası');
+        const newSig = {
+            id: 'sig_' + Date.now(),
+            name: name,
+            imageData: dataUrl
+        };
 
-        const newSig = await res.json();
         state.savedSignatures.push(newSig);
+        localStorage.setItem('pdfriendly_signatures', JSON.stringify(state.savedSignatures));
+
         state.activeSignatureDataUrl = newSig.imageData;
 
         closeSignatureModal();
@@ -1449,8 +1537,8 @@ function renderSavedSignatures() {
         btn.addEventListener('click', async () => {
             const sigId = btn.dataset.id;
             try {
-                await fetch(`/api/signatures/${sigId}`, { method: 'DELETE' });
                 state.savedSignatures = state.savedSignatures.filter(s => s.id !== sigId);
+                localStorage.setItem('pdfriendly_signatures', JSON.stringify(state.savedSignatures));
                 renderSavedSignatures();
                 toast('İmza silindi');
 
@@ -1466,9 +1554,9 @@ function renderSavedSignatures() {
 
 async function loadSavedSignatures() {
     try {
-        const res = await fetch('/api/signatures');
-        if (res.ok) {
-            state.savedSignatures = await res.json();
+        const stored = localStorage.getItem('pdfriendly_signatures');
+        if (stored) {
+            state.savedSignatures = JSON.parse(stored);
             if (state.savedSignatures.length > 0) {
                 state.activeSignatureDataUrl = state.savedSignatures[state.savedSignatures.length - 1].imageData;
             }
@@ -1527,148 +1615,139 @@ function initExport() {
 }
 
 async function exportDocument() {
-    if (!state.fileId) return;
+    if (!state.fileId || !state.pdfBytes) return;
 
     showLoading('Belge hazırlanıyor...');
     saveCurrentPageAnnotations();
 
-    const annotations = [];
+    try {
+        const { PDFDocument, rgb, StandardFonts } = PDFLib;
+        // Slice ensures pdf-lib doesn't detach our original ArrayBuffer
+        const pdfDoc = await PDFDocument.load(state.pdfBytes.slice(0), { ignoreEncryption: true });
+        const pages = pdfDoc.getPages();
+        const helveticaFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
+        const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-    for (let pageNum = 1; pageNum <= state.totalPages; pageNum++) {
-        const json = state.pageAnnotations[pageNum];
-        if (!json || !json.objects || json.objects.length === 0) continue;
+        for (let pageNum = 1; pageNum <= state.totalPages; pageNum++) {
+            const json = state.pageAnnotations[pageNum];
+            if (!json || !json.objects || json.objects.length === 0) continue;
 
-        const page = await state.pdfDoc.getPage(pageNum);
-        const viewport = page.getViewport({ scale: state.scale });
-        const canvasW = viewport.width;
-        const canvasH = viewport.height;
+            const page = pages[pageNum - 1];
+            const { width, height } = page.getSize();
 
-        for (const obj of json.objects) {
-            if (obj.type === 'image') {
+            const pdfjsPage = await state.pdfDoc.getPage(pageNum);
+            const viewport = pdfjsPage.getViewport({ scale: state.scale });
+            const canvasW = viewport.width;
+            const canvasH = viewport.height;
+
+            for (const obj of json.objects) {
                 const scaleX = obj.scaleX || 1;
                 const scaleY = obj.scaleY || 1;
-                const w = (obj.width || 200) * scaleX;
-                const h = (obj.height || 100) * scaleY;
 
-                annotations.push({
-                    type: 'image',
-                    page: pageNum - 1,
-                    x: obj.left / canvasW,
-                    y: obj.top / canvasH,
-                    width: w / canvasW,
-                    height: h / canvasH,
-                    imageData: obj.src ? obj.src.split(',')[1] : null,
-                });
-            } else if (obj.type === 'i-text') {
-                annotations.push({
-                    type: 'text',
-                    page: pageNum - 1,
-                    x: obj.left / canvasW,
-                    y: obj.top / canvasH,
-                    width: (obj.width || 100) / canvasW,
-                    height: (obj.height || 30) / canvasH,
-                    text: obj.text || '',
-                    fontSize: (obj.fontSize || 16) / state.scale,
-                    fontWeight: obj.fontWeight || 'normal',
-                    color: obj.fill || '#000000',
-                });
-            } else if (obj.type === 'rect' && obj._pdfriendlyType) {
-                const scaleX = obj.scaleX || 1;
-                const scaleY = obj.scaleY || 1;
-                annotations.push({
-                    type: 'rect',
-                    page: pageNum - 1,
-                    x: obj.left / canvasW,
-                    y: obj.top / canvasH,
-                    width: (obj.width * scaleX) / canvasW,
-                    height: (obj.height * scaleY) / canvasH,
-                    fill: obj.fill || 'transparent',
-                    stroke: obj.stroke || 'transparent',
-                    strokeWidth: (obj.strokeWidth || 0) / state.scale,
-                    subtype: obj._pdfriendlyType,
-                });
-            } else if (obj.type === 'line' && obj._pdfriendlyType) {
-                annotations.push({
-                    type: 'line',
-                    page: pageNum - 1,
-                    x1: (obj.x1 + obj.left) / canvasW,
-                    y1: (obj.y1 + obj.top) / canvasH,
-                    x2: (obj.x2 + obj.left) / canvasW,
-                    y2: (obj.y2 + obj.top) / canvasH,
-                    stroke: obj.stroke || '#000000',
-                    strokeWidth: (obj.strokeWidth || 2) / state.scale,
-                    subtype: obj._pdfriendlyType,
-                });
-            } else if (obj.type === 'group' && obj._pdfriendlyType === 'arrow') {
-                const scaleX = obj.scaleX || 1;
-                const scaleY = obj.scaleY || 1;
-                annotations.push({
-                    type: 'arrow',
-                    page: pageNum - 1,
-                    x: obj.left / canvasW,
-                    y: obj.top / canvasH,
-                    width: (obj.width * scaleX) / canvasW,
-                    height: (obj.height * scaleY) / canvasH,
-                    stroke: '#E53935',
-                    strokeWidth: 2 / state.scale,
-                    subtype: 'arrow',
-                });
+                let rx = obj.left / canvasW;
+                let ry = obj.top / canvasH;
+                const rw = (obj.width * scaleX) / canvasW;
+                const rh = (obj.height * scaleY) / canvasH;
+
+                const pdfX = rx * width;
+                const pdfW = rw * width;
+                const pdfH = rh * height;
+                const pdfY = height - (ry * height) - pdfH;
+
+                if (obj.type === 'image' && obj.src) {
+                    const imgData = obj.src.split(',')[1];
+                    const imgBytes = Uint8Array.from(atob(imgData), c => c.charCodeAt(0));
+                    let embeddedImg;
+                    if (obj.src.includes('image/png') || obj.src.includes('image/jpeg')) {
+                        embeddedImg = obj.src.includes('image/jpeg') ? await pdfDoc.embedJpg(imgBytes) : await pdfDoc.embedPng(imgBytes);
+                    } else {
+                        embeddedImg = await pdfDoc.embedPng(imgBytes);
+                    }
+                    page.drawImage(embeddedImg, { x: pdfX, y: pdfY, width: pdfW, height: pdfH });
+                } else if (obj.type === 'i-text') {
+                    const textStr = obj.text || '';
+                    const fontSize = (obj.fontSize / state.scale);
+                    const font = obj.fontWeight === 'bold' ? helveticaBold : helveticaFont;
+
+                    let colorArr = [0, 0, 0];
+                    if (obj.fill && obj.fill.startsWith('#')) {
+                        const hs = obj.fill.replace('#', '');
+                        colorArr = [parseInt(hs.substring(0, 2), 16) / 255, parseInt(hs.substring(2, 4), 16) / 255, parseInt(hs.substring(4, 6), 16) / 255];
+                    }
+
+                    const textY = height - (ry * height) - fontSize;
+                    page.drawText(textStr, { x: pdfX, y: textY, size: fontSize, font: font, color: rgb(colorArr[0], colorArr[1], colorArr[2]) });
+                } else if (obj.type === 'rect' || obj.type === 'line' || (obj.type === 'group' && obj._pdfriendlyType === 'arrow')) {
+                    let fillOpts = undefined;
+                    let strokeOpts = undefined;
+                    let opacity = 1;
+                    let borderWidth = 0;
+
+                    const convertColor = (val) => {
+                        if (!val || val === 'transparent') return undefined;
+                        if (val.startsWith('#')) {
+                            const hs = val.replace('#', '');
+                            return rgb(parseInt(hs.substring(0, 2), 16) / 255, parseInt(hs.substring(2, 4), 16) / 255, parseInt(hs.substring(4, 6), 16) / 255);
+                        }
+                        if (val.startsWith('rgba')) {
+                            const parts = val.replace('rgba(', '').replace(')', '').split(',');
+                            opacity = parseFloat(parts[3] || 1);
+                            return rgb(parseFloat(parts[0]) / 255, parseFloat(parts[1]) / 255, parseFloat(parts[2]) / 255);
+                        }
+                        return rgb(0, 0, 0);
+                    };
+
+                    fillOpts = convertColor(obj.fill);
+                    strokeOpts = convertColor(obj.stroke);
+                    borderWidth = (obj.strokeWidth || 0) / state.scale;
+
+                    if (obj.type === 'line') {
+                        const px1 = ((obj.x1 + obj.left) / canvasW) * width;
+                        const py1 = height - (((obj.y1 + obj.top) / canvasH) * height);
+                        const px2 = ((obj.x2 + obj.left) / canvasW) * width;
+                        const py2 = height - (((obj.y2 + obj.top) / canvasH) * height);
+                        page.drawLine({ start: { x: px1, y: py1 }, end: { x: px2, y: py2 }, thickness: borderWidth, color: strokeOpts || rgb(0, 0, 0) });
+                    } else if (obj.type === 'rect' || obj._pdfriendlyType === 'highlight' || obj._pdfriendlyType === 'redact' || obj._pdfriendlyType === 'rectangle') {
+                        if (obj._pdfriendlyType === 'highlight') { fillOpts = convertColor(obj.fill); strokeOpts = undefined; borderWidth = 0; }
+                        else if (obj._pdfriendlyType === 'redact') { fillOpts = rgb(0, 0, 0); opacity = 1; strokeOpts = undefined; borderWidth = 0; }
+                        else if (obj._pdfriendlyType === 'rectangle') { fillOpts = undefined; opacity = 1; strokeOpts = convertColor(obj.stroke) || rgb(1, 0, 0); borderWidth = (obj.strokeWidth || 2) / state.scale; }
+
+                        page.drawRectangle({ x: pdfX, y: pdfY, width: pdfW, height: pdfH, color: fillOpts, borderColor: strokeOpts, borderWidth: borderWidth, opacity: opacity, borderOpacity: opacity });
+                    } else if (obj.type === 'group' && obj._pdfriendlyType === 'arrow') {
+                        page.drawLine({ start: { x: pdfX, y: pdfY + (pdfH / 2) }, end: { x: pdfX + pdfW, y: pdfY + (pdfH / 2) }, thickness: 2, color: rgb(1, 0, 0) });
+                    }
+                }
             }
         }
-    }
 
-    try {
-        const res = await fetch('/api/export', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                file_id: state.fileId,
-                annotations,
-                original_extension: state.originalExtension,
-                filename: state.currentFilename || 'belge.pdf',
-            }),
-        });
+        const exportedBytes = await pdfDoc.save();
+        state.pdfBytes = exportedBytes;
+        await _saveRecentFileLocal(state.fileId, state.currentFilename, state.totalPages, state.pdfBytes);
 
-        if (!res.ok) {
-            const err = await res.json();
-            throw new Error(err.detail || 'Export hatası');
-        }
+        state.pageAnnotations = {};
+        await loadPDF();
+        exitAllModes();
 
-        const data = await res.json();
-        const exportId = data.export_id;
+        const blob = new Blob([exportedBytes], { type: 'application/pdf' });
+        const downloadUrl = URL.createObjectURL(blob);
+        const suggestedName = (state.currentFilename || 'belge.pdf').replace(/\.[^/.]+$/, "") + "_pdfriendly.pdf";
 
-        if (!exportId) {
-            throw new Error('Export ID alınamadı');
-        }
-
-        const downloadUrl = `/api/download/${exportId}`;
-        const suggestedName = (data.filename || state.currentFilename || 'belge.pdf').replace(/\.[^/.]+$/, "") + "_pdfriendly.pdf";
-
-        // Native Save As flow
         if (window.showSaveFilePicker) {
             try {
-                const handle = await window.showSaveFilePicker({
-                    suggestedName: suggestedName,
-                    types: [{
-                        description: 'PDF Belgesi',
-                        accept: { 'application/pdf': ['.pdf'] },
-                    }],
-                });
+                const handle = await window.showSaveFilePicker({ suggestedName: suggestedName, types: [{ description: 'PDF Belgesi', accept: { 'application/pdf': ['.pdf'] } }] });
                 const writable = await handle.createWritable();
-                const response = await fetch(downloadUrl);
-                const blob = await response.blob();
                 await writable.write(blob);
                 await writable.close();
                 toast('Dosya başarıyla kaydedildi');
             } catch (err) {
                 if (err.name !== 'AbortError') {
-                    console.error('Save error:', err);
-                    // Fallback to simple download
-                    window.location.href = downloadUrl;
+                    const link = document.createElement('a');
+                    link.href = downloadUrl;
+                    link.download = suggestedName;
+                    link.click();
                 }
             }
         } else {
-            // Fallback for older browsers
             const link = document.createElement('a');
             link.href = downloadUrl;
             link.download = suggestedName;
@@ -1678,8 +1757,8 @@ async function exportDocument() {
             toast('İndirme başlatıldı');
         }
 
-        // Refresh recent files in background
-        loadRecentFiles();
+        setTimeout(() => URL.revokeObjectURL(downloadUrl), 10000);
+
     } catch (err) {
         console.error('Export error:', err);
         toast(err.message, 'error');
@@ -1890,28 +1969,22 @@ function initPageManagement() {
     }
 
     dom.btnRotatePage.addEventListener('click', async () => {
-        if (!state.fileId) return;
+        if (!state.fileId || !state.pdfBytes) return;
 
         // Save existing annotations BEFORE rotating so we can transform them
         saveCurrentPageAnnotations();
         const currentAnns = state.pageAnnotations[state.currentPage];
 
-        showLoading('Sayfa döndürülüyor...');
         try {
-            const res = await fetch('/api/rotate-page', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    file_id: state.fileId,
-                    page: state.currentPage - 1,
-                    degrees: 90,
-                }),
-            });
+            const { PDFDocument, degrees } = PDFLib;
+            const pdfDoc = await PDFDocument.load(state.pdfBytes.slice(0), { ignoreEncryption: true });
+            const page = pdfDoc.getPages()[state.currentPage - 1];
 
-            const data = await res.json().catch(() => ({ detail: 'Sunucu hatası (JSON değil)' }));
-            if (!res.ok) {
-                throw new Error(data.detail || 'Döndürme hatası');
-            }
+            const currentRotation = page.getRotation().angle;
+            page.setRotation(degrees((currentRotation + 90) % 360));
+
+            state.pdfBytes = await pdfDoc.save();
+            await _saveRecentFileLocal(state.fileId, state.currentFilename, state.totalPages, state.pdfBytes);
 
             // Transform existing objects if they exist
             if (currentAnns && currentAnns.objects && currentAnns.objects.length > 0) {
@@ -1944,7 +2017,7 @@ function initPageManagement() {
     });
 
     dom.btnDeletePage.addEventListener('click', async () => {
-        if (!state.fileId) return;
+        if (!state.fileId || !state.pdfBytes) return;
         if (state.totalPages <= 1) {
             toast('Son sayfa silinemez', 'error');
             return;
@@ -1952,21 +2025,16 @@ function initPageManagement() {
         if (!confirm(`Sayfa ${state.currentPage} silinecek. Bu işlem geri alınamaz. Emin misiniz?`)) {
             return;
         }
-        showLoading('Sayfa siliniyor...');
         try {
-            const res = await fetch('/api/delete-page', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    file_id: state.fileId,
-                    page: state.currentPage - 1,
-                }),
-            });
+            const { PDFDocument } = PDFLib;
+            const pdfDoc = await PDFDocument.load(state.pdfBytes.slice(0), { ignoreEncryption: true });
+            pdfDoc.removePage(state.currentPage - 1);
 
-            const data = await res.json().catch(() => ({ detail: 'Sunucu hatası (JSON değil)' }));
-            if (!res.ok) {
-                throw new Error(data.detail || 'Silme hatası');
-            }
+            state.pdfBytes = await pdfDoc.save();
+            state.totalPages = pdfDoc.getPageCount();
+            dom.totalPages.textContent = state.totalPages;
+
+            await _saveRecentFileLocal(state.fileId, state.currentFilename, state.totalPages, state.pdfBytes);
 
             // Remove annotations for the deleted page and shift subsequent ones
             const oldAnnotations = { ...state.pageAnnotations };
@@ -1979,8 +2047,6 @@ function initPageManagement() {
                     state.pageAnnotations[pageNum - 1] = val;
                 }
             }
-            state.totalPages = data.page_count;
-            dom.totalPages.textContent = state.totalPages;
             // Adjust current page if needed
             if (state.currentPage > state.totalPages) {
                 state.currentPage = state.totalPages;
