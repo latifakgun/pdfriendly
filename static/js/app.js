@@ -29,6 +29,25 @@ const state = {
     rectStartX: 0,
     rectStartY: 0,
     tempRect: null,
+    // Color picker
+    signatureColor: '#000000',
+    currentHue: 0,
+    // Recent files
+    recentFiles: [],
+    currentFilename: null,
+    // New tools
+    activeTool: null, // 'highlight','strikethrough','underline','redact','arrow','rectangle'
+    highlightColor: 'rgba(255,255,0,0.35)',
+    // For new tool drawing
+    isDrawingTool: false,
+    toolStartX: 0,
+    toolStartY: 0,
+    tempToolObj: null,
+    tempArrowLine: null,
+    tempArrowHead: null,
+    // Undo system
+    history: [], // Stack of snapshots for the current page
+    redoStack: [], // Stack of undone snapshots
 };
 
 // ============================================================
@@ -36,7 +55,8 @@ const state = {
 // ============================================================
 const $ = (sel) => document.querySelector(sel);
 const dom = {
-    uploadZone: $('#uploadZone'),
+    homeScreen: $('#homeScreen'),
+    uploadSection: $('#uploadSection'),
     editorArea: $('#editorArea'),
     fileInput: $('#fileInput'),
     toolbarActions: $('#toolbarActions'),
@@ -52,6 +72,7 @@ const dom = {
     currentPage: $('#currentPage'),
     totalPages: $('#totalPages'),
     btnDownload: $('#btnDownload'),
+    btnHome: $('#btnHome'),
     pdfCanvas: $('#pdfCanvas'),
     fabricCanvasEl: $('#fabricCanvas'),
     canvasContainer: $('#canvasContainer'),
@@ -65,11 +86,33 @@ const dom = {
     strokeThickness: $('#strokeThickness'),
     thicknessValue: $('#thicknessValue'),
     signatureName: $('#signatureName'),
+    // Color picker
+    colorPickerCanvas: $('#colorPickerCanvas'),
+    hueBarCanvas: $('#hueBarCanvas'),
+    colorPreview: $('#colorPreview'),
+    colorHexInput: $('#colorHexInput'),
+    // Recent files
+    recentFilesList: $('#recentFilesList'),
+    recentFilesEmpty: $('#recentFilesEmpty'),
     // Saved signatures panel
     signaturesPanel: $('#signaturesPanel'),
     signaturesList: $('#signaturesList'),
     signaturesEmpty: $('#signaturesEmpty'),
     btnCloseSigPanel: $('#btnCloseSigPanel'),
+    // New tools
+    btnHighlight: $('#btnHighlight'),
+    highlightColors: $('#highlightColors'),
+    btnStrikethrough: $('#btnStrikethrough'),
+    btnUnderline: $('#btnUnderline'),
+    btnRedact: $('#btnRedact'),
+    btnArrow: $('#btnArrow'),
+    btnRectangle: $('#btnRectangle'),
+    btnInsertImage: $('#btnInsertImage'),
+    imageInput: $('#imageInput'),
+    btnRotatePage: $('#btnRotatePage'),
+    btnDeletePage: $('#btnDeletePage'),
+    btnUndo: $('#btnUndo'),
+    btnRedo: $('#btnRedo'),
 };
 
 // ============================================================
@@ -99,8 +142,29 @@ function exitAllModes() {
         state.fabricCanvas.remove(state.tempRect);
         state.tempRect = null;
     }
+    // Clean up new tool drawing state
+    state.activeTool = null;
+    state.isDrawingTool = false;
+    if (state.tempToolObj && state.fabricCanvas) {
+        state.fabricCanvas.remove(state.tempToolObj);
+        state.tempToolObj = null;
+    }
+    if (state.tempArrowLine && state.fabricCanvas) {
+        state.fabricCanvas.remove(state.tempArrowLine);
+        state.tempArrowLine = null;
+    }
+    if (state.tempArrowHead && state.fabricCanvas) {
+        state.fabricCanvas.remove(state.tempArrowHead);
+        state.tempArrowHead = null;
+    }
     dom.btnAddText.classList.remove('active');
     if (dom.btnPlaceSignature) dom.btnPlaceSignature.classList.remove('active');
+    // Deactivate new tool buttons
+    const toolBtns = [dom.btnHighlight, dom.btnStrikethrough, dom.btnUnderline,
+    dom.btnRedact, dom.btnArrow, dom.btnRectangle];
+    toolBtns.forEach(btn => { if (btn) btn.classList.remove('active'); });
+    if (dom.btnUndo) dom.btnUndo.classList.remove('active');
+    if (dom.highlightColors) dom.highlightColors.style.display = 'none';
     if (state.fabricCanvas) {
         state.fabricCanvas.defaultCursor = 'default';
         state.fabricCanvas.selection = true;
@@ -122,7 +186,7 @@ function enterPlacementMode() {
 // File Upload
 // ============================================================
 function initUpload() {
-    const card = dom.uploadZone.querySelector('.upload-card');
+    const card = dom.uploadSection.querySelector('.upload-card');
 
     ['dragenter', 'dragover'].forEach(evt => {
         card.addEventListener(evt, e => { e.preventDefault(); card.classList.add('drag-over'); });
@@ -139,6 +203,9 @@ function initUpload() {
         const file = dom.fileInput.files[0];
         if (file) uploadFile(file);
     });
+
+    // Ana Menü button
+    dom.btnHome.addEventListener('click', goToHome);
 }
 
 async function uploadFile(file) {
@@ -163,22 +230,12 @@ async function uploadFile(file) {
         state.fileId = data.file_id;
         state.totalPages = data.page_count;
         state.originalExtension = data.original_extension;
+        state.currentFilename = data.filename || file.name;
         state.currentPage = 1;
         state.pageAnnotations = {};
 
         await loadPDF();
-
-        dom.uploadZone.style.display = 'none';
-        dom.editorArea.style.display = 'flex';
-        dom.toolbarActions.style.display = 'flex';
-        dom.btnDownload.style.display = 'inline-flex';
-        dom.totalPages.textContent = state.totalPages;
-        dom.currentPage.textContent = state.currentPage;
-
-        // Show place signature button if there are saved signatures
-        if (state.savedSignatures.length > 0) {
-            dom.btnPlaceSignature.style.display = 'inline-flex';
-        }
+        showEditor();
 
         toast('Belge başarıyla yüklendi');
     } catch (err) {
@@ -188,17 +245,183 @@ async function uploadFile(file) {
     }
 }
 
+function showEditor() {
+    dom.homeScreen.style.display = 'none';
+    dom.editorArea.style.display = 'flex';
+    dom.toolbarActions.style.display = 'flex';
+    dom.btnDownload.style.display = 'inline-flex';
+    dom.btnHome.style.display = 'inline-flex';
+    dom.totalPages.textContent = state.totalPages;
+    dom.currentPage.textContent = state.currentPage;
+
+    // Show place signature button if there are saved signatures
+    if (state.savedSignatures.length > 0) {
+        dom.btnPlaceSignature.style.display = 'inline-flex';
+    }
+}
+
+function goToHome() {
+    // Reset editor state
+    exitAllModes();
+    if (state.fabricCanvas) {
+        state.fabricCanvas.clear();
+        state.fabricCanvas.renderAll();
+    }
+    state.fileId = null;
+    state.pdfDoc = null;
+    state.currentPage = 1;
+    state.totalPages = 0;
+    state.pageAnnotations = {};
+    state.currentFilename = null;
+
+    // Hide editor, show home
+    dom.editorArea.style.display = 'none';
+    dom.toolbarActions.style.display = 'none';
+    dom.btnDownload.style.display = 'none';
+    dom.btnHome.style.display = 'none';
+    dom.textControls.style.display = 'none';
+    dom.signaturesPanel.style.display = 'none';
+    dom.homeScreen.style.display = 'flex';
+
+    // Refresh recent files
+    loadRecentFiles();
+
+    // Reset file input so the same file can be re-selected
+    dom.fileInput.value = '';
+}
+
+// ============================================================
+// Recent Files
+// ============================================================
+async function loadRecentFiles() {
+    try {
+        const res = await fetch('/api/recent-files');
+        if (res.ok) {
+            state.recentFiles = await res.json();
+        }
+    } catch (err) {
+        // Silent fail
+    }
+    renderRecentFiles();
+}
+
+function renderRecentFiles() {
+    dom.recentFilesList.innerHTML = '';
+
+    if (state.recentFiles.length === 0) {
+        dom.recentFilesEmpty.style.display = 'block';
+        return;
+    }
+    dom.recentFilesEmpty.style.display = 'none';
+
+    state.recentFiles.forEach(file => {
+        const card = document.createElement('div');
+        card.className = 'recent-file-card';
+
+        const dateStr = formatDate(file.saved_at);
+
+        card.innerHTML = `
+            <div class="recent-file-icon">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                </svg>
+            </div>
+            <div class="recent-file-info">
+                <div class="recent-file-name">${escapeHtml(file.filename)}</div>
+                <div class="recent-file-meta">
+                    <span>${file.page_count || 1} sayfa</span>
+                </div>
+                <div class="recent-file-date">${dateStr}</div>
+            </div>
+            <button class="recent-file-delete" data-id="${file.id}" title="Kaldır">&times;</button>
+        `;
+
+        // Click card to re-open file
+        card.addEventListener('click', (e) => {
+            // Don't open if clicking the delete button
+            if (e.target.closest('.recent-file-delete')) return;
+            openRecentFile(file);
+        });
+
+        // Delete button
+        card.querySelector('.recent-file-delete').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            try {
+                await fetch(`/api/recent-files/${file.id}`, { method: 'DELETE' });
+                state.recentFiles = state.recentFiles.filter(f => f.id !== file.id);
+                renderRecentFiles();
+                toast('Kayıt kaldırıldı');
+            } catch (err) {
+                toast('Silme hatası', 'error');
+            }
+        });
+
+        dom.recentFilesList.appendChild(card);
+    });
+}
+
+async function openRecentFile(file) {
+    showLoading('Dosya açılıyor...');
+    try {
+        // Verify the PDF still exists
+        const checkRes = await fetch(`/api/pdf/${file.file_id}`, { method: 'HEAD' });
+        if (!checkRes.ok) {
+            toast('Dosya artık mevcut değil — uygulama yeniden başlatılmış olabilir', 'error');
+            hideLoading();
+            return;
+        }
+
+        state.fileId = file.file_id;
+        state.totalPages = file.page_count || 1;
+        state.originalExtension = '.pdf';
+        state.currentFilename = file.filename;
+        state.currentPage = 1;
+        state.pageAnnotations = {};
+
+        await loadPDF();
+        showEditor();
+
+        toast(`"${file.filename}" açıldı — düzenlemeye devam edebilirsiniz`);
+    } catch (err) {
+        toast('Dosya açılırken hata oluştu', 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+function formatDate(isoStr) {
+    try {
+        const d = new Date(isoStr);
+        const day = String(d.getDate()).padStart(2, '0');
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        const year = d.getFullYear();
+        const hour = String(d.getHours()).padStart(2, '0');
+        const min = String(d.getMinutes()).padStart(2, '0');
+        return `${day}.${month}.${year} ${hour}:${min}`;
+    } catch {
+        return isoStr;
+    }
+}
+
+function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+}
+
 // ============================================================
 // PDF Rendering
 // ============================================================
-async function loadPDF() {
+async function loadPDF(skipSave = false) {
     const url = `/api/pdf/${state.fileId}`;
     state.pdfDoc = await pdfjsLib.getDocument(url).promise;
-    await renderPage(state.currentPage);
+    await renderPage(state.currentPage, skipSave);
 }
 
-async function renderPage(pageNum) {
-    saveCurrentPageAnnotations();
+async function renderPage(pageNum, skipSave = false) {
+    if (!skipSave) saveCurrentPageAnnotations();
     state.currentPage = pageNum;
     dom.currentPage.textContent = pageNum;
 
@@ -271,6 +494,7 @@ function onMouseDown(opt) {
     // Signature placement: click to place
     if (state.signaturePlacementMode && state.activeSignatureDataUrl) {
         placeSignatureAtPoint(pointer.x, pointer.y);
+        pushToHistory(); // Save after placing
         return;
     }
 
@@ -296,68 +520,283 @@ function onMouseDown(opt) {
         state.fabricCanvas.renderAll();
         return;
     }
+
+    // New tools: start drawing
+    if (state.activeTool) {
+        state.isDrawingTool = true;
+        state.toolStartX = pointer.x;
+        state.toolStartY = pointer.y;
+
+        if (state.activeTool === 'arrow') {
+            // Preview line for arrow
+            state.tempArrowLine = new fabric.Line([pointer.x, pointer.y, pointer.x, pointer.y], {
+                stroke: '#E53935',
+                strokeWidth: 2,
+                selectable: false,
+                evented: false,
+            });
+            state.fabricCanvas.add(state.tempArrowLine);
+        } else if (state.activeTool === 'strikethrough' || state.activeTool === 'underline') {
+            // Direct line preview for these tools as requested
+            state.tempArrowLine = new fabric.Line([pointer.x, pointer.y, pointer.x, pointer.y], {
+                stroke: state.activeTool === 'strikethrough' ? '#E53935' : '#1A1D2E',
+                strokeWidth: 2,
+                selectable: false,
+                evented: false,
+            });
+            state.fabricCanvas.add(state.tempArrowLine);
+        } else {
+            // Preview rect for highlight, redact, rectangle
+            let previewFill = 'rgba(108, 99, 255, 0.08)';
+            let previewStroke = '#6C63FF';
+            if (state.activeTool === 'highlight') {
+                previewFill = state.highlightColor;
+                previewStroke = 'transparent';
+            } else if (state.activeTool === 'redact') {
+                previewFill = 'rgba(0,0,0,0.5)';
+                previewStroke = 'transparent';
+            } else if (state.activeTool === 'rectangle') {
+                previewFill = 'transparent';
+                previewStroke = '#E53935';
+            }
+            state.tempToolObj = new fabric.Rect({
+                left: pointer.x,
+                top: pointer.y,
+                width: 0,
+                height: 0,
+                fill: previewFill,
+                stroke: previewStroke,
+                strokeWidth: state.activeTool === 'rectangle' ? 2 : 1,
+                strokeDashArray: (state.activeTool === 'highlight' || state.activeTool === 'redact') ? null : [5, 3],
+                selectable: false,
+                evented: false,
+            });
+            state.fabricCanvas.add(state.tempToolObj);
+        }
+        state.fabricCanvas.renderAll();
+        return;
+    }
 }
 
 function onMouseMove(opt) {
-    if (!state.isDrawingRect || !state.tempRect) return;
+    // Text rect drawing
+    if (state.isDrawingRect && state.tempRect) {
+        const pointer = state.fabricCanvas.getPointer(opt.e);
+        const left = Math.min(state.rectStartX, pointer.x);
+        const top = Math.min(state.rectStartY, pointer.y);
+        const width = Math.abs(pointer.x - state.rectStartX);
+        const height = Math.abs(pointer.y - state.rectStartY);
+        state.tempRect.set({ left, top, width, height });
+        state.fabricCanvas.renderAll();
+        return;
+    }
 
+    // New tools drawing
+    if (!state.isDrawingTool) return;
     const pointer = state.fabricCanvas.getPointer(opt.e);
-    const left = Math.min(state.rectStartX, pointer.x);
-    const top = Math.min(state.rectStartY, pointer.y);
-    const width = Math.abs(pointer.x - state.rectStartX);
-    const height = Math.abs(pointer.y - state.rectStartY);
 
-    state.tempRect.set({ left, top, width, height });
-    state.fabricCanvas.renderAll();
+    if ((state.activeTool === 'arrow' || state.activeTool === 'strikethrough' || state.activeTool === 'underline') && state.tempArrowLine) {
+        state.tempArrowLine.set({ x2: pointer.x, y2: pointer.y });
+        state.fabricCanvas.renderAll();
+        return;
+    }
+
+    if (state.tempToolObj) {
+        const left = Math.min(state.toolStartX, pointer.x);
+        const top = Math.min(state.toolStartY, pointer.y);
+        const width = Math.abs(pointer.x - state.toolStartX);
+        const height = Math.abs(pointer.y - state.toolStartY);
+        state.tempToolObj.set({ left, top, width, height });
+        state.fabricCanvas.renderAll();
+    }
 }
 
 function onMouseUp(opt) {
-    if (!state.isDrawingRect || !state.tempRect) return;
+    // Text rectangle drawing
+    if (state.isDrawingRect && state.tempRect) {
+        const pointer = state.fabricCanvas.getPointer(opt.e);
+        const left = Math.min(state.rectStartX, pointer.x);
+        const top = Math.min(state.rectStartY, pointer.y);
+        let width = Math.abs(pointer.x - state.rectStartX);
+        let height = Math.abs(pointer.y - state.rectStartY);
 
+        state.fabricCanvas.remove(state.tempRect);
+        state.tempRect = null;
+        state.isDrawingRect = false;
+
+        if (width < 30) width = 200;
+        if (height < 20) height = 30;
+
+        const textObj = new fabric.IText('Yazın...', {
+            left: left,
+            top: top,
+            width: width,
+            fontSize: parseInt(dom.fontSize.value) || 16,
+            fontWeight: dom.btnBold.classList.contains('active') ? 'bold' : 'normal',
+            fontFamily: 'Inter, Helvetica, Arial, sans-serif',
+            fill: '#000000',
+            cornerColor: '#6C63FF',
+            cornerStrokeColor: '#6C63FF',
+            borderColor: '#6C63FF',
+            cornerSize: 10,
+            transparentCorners: false,
+            cornerStyle: 'circle',
+            editable: true,
+        });
+
+        exitAllModes();
+
+        state.fabricCanvas.add(textObj);
+        state.fabricCanvas.setActiveObject(textObj);
+        state.fabricCanvas.renderAll();
+
+        setTimeout(() => {
+            textObj.enterEditing();
+            textObj.selectAll();
+            state.fabricCanvas.renderAll();
+        }, 50);
+
+        dom.textControls.style.display = 'flex';
+        toast('Metin kutusu oluşturuldu — yazabilirsiniz');
+        pushToHistory();
+        return;
+    }
+
+    // New tools finalization
+    if (!state.isDrawingTool) return;
+    state.isDrawingTool = false;
     const pointer = state.fabricCanvas.getPointer(opt.e);
-    const left = Math.min(state.rectStartX, pointer.x);
-    const top = Math.min(state.rectStartY, pointer.y);
-    let width = Math.abs(pointer.x - state.rectStartX);
-    let height = Math.abs(pointer.y - state.rectStartY);
+    const tool = state.activeTool;
 
-    state.fabricCanvas.remove(state.tempRect);
-    state.tempRect = null;
-    state.isDrawingRect = false;
+    // Arrow finalization
+    if (tool === 'arrow') {
+        if (state.tempArrowLine) {
+            state.fabricCanvas.remove(state.tempArrowLine);
+            state.tempArrowLine = null;
+        }
+        const dx = pointer.x - state.toolStartX;
+        const dy = pointer.y - state.toolStartY;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len < 10) return; // too short
 
-    if (width < 30) width = 200;
-    if (height < 20) height = 30;
+        const angle = Math.atan2(dy, dx) * (180 / Math.PI);
+        const headSize = Math.min(14, len / 3);
 
-    const textObj = new fabric.IText('Yazın...', {
-        left: left,
-        top: top,
-        width: width,
-        fontSize: parseInt(dom.fontSize.value) || 16,
-        fontWeight: dom.btnBold.classList.contains('active') ? 'bold' : 'normal',
-        fontFamily: 'Inter, Helvetica, Arial, sans-serif',
-        fill: '#000000',
+        const line = new fabric.Line([state.toolStartX, state.toolStartY, pointer.x, pointer.y], {
+            stroke: '#E53935',
+            strokeWidth: 2,
+            selectable: false,
+            evented: false,
+        });
+        const head = new fabric.Triangle({
+            left: pointer.x,
+            top: pointer.y,
+            originX: 'center',
+            originY: 'center',
+            angle: angle + 90,
+            width: headSize,
+            height: headSize,
+            fill: '#E53935',
+            selectable: false,
+            evented: false,
+        });
+
+        const group = new fabric.Group([line, head], {
+            cornerColor: '#6C63FF',
+            cornerStrokeColor: '#6C63FF',
+            borderColor: '#6C63FF',
+            cornerSize: 10,
+            transparentCorners: false,
+            cornerStyle: 'circle',
+            _pdfriendlyType: 'arrow',
+        });
+        state.fabricCanvas.add(group);
+        state.fabricCanvas.setActiveObject(group);
+        state.fabricCanvas.renderAll();
+        return;
+    }
+
+    // Line-based tools finalization
+    if (tool === 'strikethrough' || tool === 'underline') {
+        if (state.tempArrowLine) {
+            state.fabricCanvas.remove(state.tempArrowLine);
+            state.tempArrowLine = null;
+        }
+        const dx = pointer.x - state.toolStartX;
+        const dy = pointer.y - state.toolStartY;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len < 5) return;
+
+        const line = new fabric.Line([state.toolStartX, state.toolStartY, pointer.x, pointer.y], {
+            stroke: tool === 'strikethrough' ? '#E53935' : '#1A1D2E',
+            strokeWidth: 2,
+            cornerColor: '#6C63FF',
+            cornerStrokeColor: '#6C63FF',
+            borderColor: '#6C63FF',
+            cornerSize: 10,
+            transparentCorners: false,
+            cornerStyle: 'circle',
+            _pdfriendlyType: tool,
+        });
+        state.fabricCanvas.add(line);
+        state.fabricCanvas.renderAll();
+        pushToHistory();
+        return;
+    }
+
+    // Rect-based tools finalization
+    if (state.tempToolObj) {
+        state.fabricCanvas.remove(state.tempToolObj);
+        state.tempToolObj = null;
+    }
+
+    const left = Math.min(state.toolStartX, pointer.x);
+    const top = Math.min(state.toolStartY, pointer.y);
+    let width = Math.abs(pointer.x - state.toolStartX);
+    let height = Math.abs(pointer.y - state.toolStartY);
+    if (width < 3 && height < 3) return; // too small
+
+    const commonProps = {
+        left, top, width, height,
         cornerColor: '#6C63FF',
         cornerStrokeColor: '#6C63FF',
         borderColor: '#6C63FF',
         cornerSize: 10,
         transparentCorners: false,
         cornerStyle: 'circle',
-        editable: true,
-    });
+    };
 
-    exitAllModes();
+    if (tool === 'highlight') {
+        const rect = new fabric.Rect({
+            ...commonProps,
+            fill: state.highlightColor,
+            stroke: 'transparent',
+            strokeWidth: 0,
+            _pdfriendlyType: 'highlight',
+        });
+        state.fabricCanvas.add(rect);
+    } else if (tool === 'redact') {
+        const rect = new fabric.Rect({
+            ...commonProps,
+            fill: '#000000',
+            stroke: 'transparent',
+            strokeWidth: 0,
+            _pdfriendlyType: 'redact',
+        });
+        state.fabricCanvas.add(rect);
+    } else if (tool === 'rectangle') {
+        const rect = new fabric.Rect({
+            ...commonProps,
+            fill: 'transparent',
+            stroke: '#E53935',
+            strokeWidth: 2,
+            _pdfriendlyType: 'rectangle',
+        });
+        state.fabricCanvas.add(rect);
+    }
 
-    state.fabricCanvas.add(textObj);
-    state.fabricCanvas.setActiveObject(textObj);
     state.fabricCanvas.renderAll();
-
-    setTimeout(() => {
-        textObj.enterEditing();
-        textObj.selectAll();
-        state.fabricCanvas.renderAll();
-    }, 50);
-
-    dom.textControls.style.display = 'flex';
-    toast('Metin kutusu oluşturuldu — yazabilirsiniz');
+    pushToHistory();
 }
 
 function placeSignatureAtPoint(x, y) {
@@ -396,7 +835,7 @@ function onObjectSelected(e) {
 
 function saveCurrentPageAnnotations() {
     if (!state.fabricCanvas) return;
-    const json = state.fabricCanvas.toJSON(['type', 'src']);
+    const json = state.fabricCanvas.toJSON(['type', 'src', '_pdfriendlyType']);
     state.pageAnnotations[state.currentPage] = json;
 }
 
@@ -406,8 +845,61 @@ function restorePageAnnotations(pageNum) {
     if (json) {
         state.fabricCanvas.loadFromJSON(json, () => {
             state.fabricCanvas.renderAll();
+            // Reset history for the new page context
+            state.history = [JSON.stringify(state.fabricCanvas.toJSON(['type', 'src', '_pdfriendlyType']))];
         });
+    } else {
+        state.fabricCanvas.clear();
+        state.history = [JSON.stringify(state.fabricCanvas.toJSON(['type', 'src', '_pdfriendlyType']))];
     }
+}
+
+// ============================================================
+// History / Undo System
+// ============================================================
+function pushToHistory() {
+    if (!state.fabricCanvas) return;
+    const snapshot = JSON.stringify(state.fabricCanvas.toJSON(['type', 'src', '_pdfriendlyType']));
+    // Only push if different from last
+    if (state.history.length > 0 && state.history[state.history.length - 1] === snapshot) return;
+
+    state.history.push(snapshot);
+    if (state.history.length > 50) state.history.shift(); // Limit stack
+    state.redoStack = []; // Clear redo stack on new action
+}
+
+function undo() {
+    if (!state.fabricCanvas || state.history.length <= 1) {
+        toast('Geri alınacak işlem yok', 'error');
+        return;
+    }
+
+    const currentSnapshot = state.history.pop();
+    state.redoStack.push(currentSnapshot);
+
+    const prevState = state.history[state.history.length - 1];
+
+    state.fabricCanvas.loadFromJSON(prevState, () => {
+        state.fabricCanvas.renderAll();
+        saveCurrentPageAnnotations();
+        toast('Geri alındı');
+    });
+}
+
+function redo() {
+    if (!state.fabricCanvas || state.redoStack.length === 0) {
+        toast('İleri alınacak işlem yok', 'error');
+        return;
+    }
+
+    const nextState = state.redoStack.pop();
+    state.history.push(nextState);
+
+    state.fabricCanvas.loadFromJSON(nextState, () => {
+        state.fabricCanvas.renderAll();
+        saveCurrentPageAnnotations();
+        toast('İleri alındı');
+    });
 }
 
 // ============================================================
@@ -439,7 +931,7 @@ function setupSignatureCanvas() {
     canvas.style.height = rect.height + 'px';
 
     const thickness = parseFloat(dom.strokeThickness.value) || 2.5;
-    ctx.strokeStyle = '#000000';
+    ctx.strokeStyle = state.signatureColor;
     ctx.lineWidth = thickness;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -562,6 +1054,7 @@ function openSignatureModal() {
     setTimeout(() => {
         setupSignatureCanvas();
         clearSignaturePad();
+        initColorPicker();
     }, 50);
 }
 
@@ -575,6 +1068,242 @@ function clearSignaturePad() {
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
     ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+    // Restore color after clearing
+    ctx.strokeStyle = state.signatureColor;
+}
+
+// ============================================================
+// Color Picker
+// ============================================================
+function hslToRgb(h, s, l) {
+    h /= 360; s /= 100; l /= 100;
+    let r, g, b;
+    if (s === 0) {
+        r = g = b = l;
+    } else {
+        const hue2rgb = (p, q, t) => {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1 / 6) return p + (q - p) * 6 * t;
+            if (t < 1 / 2) return q;
+            if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+            return p;
+        };
+        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+        const p = 2 * l - q;
+        r = hue2rgb(p, q, h + 1 / 3);
+        g = hue2rgb(p, q, h);
+        b = hue2rgb(p, q, h - 1 / 3);
+    }
+    return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+}
+
+function rgbToHex(r, g, b) {
+    return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToRgbValues(hex) {
+    hex = hex.replace('#', '');
+    if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
+    if (hex.length !== 6) return null;
+    const r = parseInt(hex.substring(0, 2), 16);
+    const g = parseInt(hex.substring(2, 4), 16);
+    const b = parseInt(hex.substring(4, 6), 16);
+    if (isNaN(r) || isNaN(g) || isNaN(b)) return null;
+    return [r, g, b];
+}
+
+function rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h, s, l = (max + min) / 2;
+    if (max === min) {
+        h = s = 0;
+    } else {
+        const d = max - min;
+        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        switch (max) {
+            case r: h = ((g - b) / d + (g < b ? 6 : 0)) / 6; break;
+            case g: h = ((b - r) / d + 2) / 6; break;
+            case b: h = ((r - g) / d + 4) / 6; break;
+        }
+    }
+    return [Math.round(h * 360), Math.round(s * 100), Math.round(l * 100)];
+}
+
+function drawHueBar() {
+    const canvas = dom.hueBarCanvas;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    const gradient = ctx.createLinearGradient(0, 0, w, 0);
+    for (let i = 0; i <= 360; i += 30) {
+        gradient.addColorStop(i / 360, `hsl(${i}, 100%, 50%)`);
+    }
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, w, h);
+}
+
+function drawSLCanvas(hue) {
+    const canvas = dom.colorPickerCanvas;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Draw base hue color
+    ctx.fillStyle = `hsl(${hue}, 100%, 50%)`;
+    ctx.fillRect(0, 0, w, h);
+
+    // White gradient (left to right)
+    const whiteGrad = ctx.createLinearGradient(0, 0, w, 0);
+    whiteGrad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+    whiteGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = whiteGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Black gradient (top to bottom)
+    const blackGrad = ctx.createLinearGradient(0, 0, 0, h);
+    blackGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    blackGrad.addColorStop(1, 'rgba(0, 0, 0, 1)');
+    ctx.fillStyle = blackGrad;
+    ctx.fillRect(0, 0, w, h);
+}
+
+function updateColorUI(hex) {
+    state.signatureColor = hex;
+    dom.colorPreview.style.background = hex;
+    dom.colorHexInput.value = hex.toUpperCase();
+    if (state.signCtx) {
+        state.signCtx.strokeStyle = hex;
+    }
+}
+
+function pickColorFromCanvas(e) {
+    const canvas = dom.colorPickerCanvas;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const x = Math.max(0, Math.min((e.clientX - rect.left) * scaleX, canvas.width - 1));
+    const y = Math.max(0, Math.min((e.clientY - rect.top) * scaleY, canvas.height - 1));
+    const ctx = canvas.getContext('2d');
+    const pixel = ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data;
+    const hex = rgbToHex(pixel[0], pixel[1], pixel[2]);
+    updateColorUI(hex);
+}
+
+function pickHueFromBar(e) {
+    const canvas = dom.hueBarCanvas;
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
+    const hue = Math.round((x / rect.width) * 360);
+    state.currentHue = hue;
+    drawSLCanvas(hue);
+}
+
+let _slDragging = false;
+let _hueDragging = false;
+
+function initColorPicker() {
+    const slCanvas = dom.colorPickerCanvas;
+    const hueCanvas = dom.hueBarCanvas;
+
+    // Set canvas internal resolution
+    slCanvas.width = 200;
+    slCanvas.height = 150;
+    hueCanvas.width = 200;
+    hueCanvas.height = 16;
+
+    // Determine initial hue from current color
+    const rgb = hexToRgbValues(state.signatureColor);
+    if (rgb) {
+        const [h] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+        state.currentHue = h;
+    }
+
+    drawHueBar();
+    drawSLCanvas(state.currentHue);
+    updateColorUI(state.signatureColor);
+
+    // Remove old listeners by cloning
+    const newSL = slCanvas.cloneNode(true);
+    slCanvas.parentNode.replaceChild(newSL, slCanvas);
+    dom.colorPickerCanvas = newSL;
+
+    const newHue = hueCanvas.cloneNode(true);
+    hueCanvas.parentNode.replaceChild(newHue, hueCanvas);
+    dom.hueBarCanvas = newHue;
+
+    // Re-draw after clone
+    drawHueBar();
+    drawSLCanvas(state.currentHue);
+
+    // SL Canvas events
+    dom.colorPickerCanvas.addEventListener('mousedown', (e) => {
+        _slDragging = true;
+        pickColorFromCanvas(e);
+    });
+    document.addEventListener('mousemove', (e) => {
+        if (_slDragging) pickColorFromCanvas(e);
+    });
+    document.addEventListener('mouseup', () => { _slDragging = false; });
+
+    // Touch support for SL
+    dom.colorPickerCanvas.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        _slDragging = true;
+        pickColorFromCanvas(e.touches[0]);
+    });
+    dom.colorPickerCanvas.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (_slDragging) pickColorFromCanvas(e.touches[0]);
+    });
+    dom.colorPickerCanvas.addEventListener('touchend', () => { _slDragging = false; });
+
+    // Hue Bar events
+    dom.hueBarCanvas.addEventListener('mousedown', (e) => {
+        _hueDragging = true;
+        pickHueFromBar(e);
+    });
+    document.addEventListener('mousemove', (e) => {
+        if (_hueDragging) pickHueFromBar(e);
+    });
+    document.addEventListener('mouseup', () => { _hueDragging = false; });
+
+    // Touch support for Hue
+    dom.hueBarCanvas.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        _hueDragging = true;
+        pickHueFromBar(e.touches[0]);
+    });
+    dom.hueBarCanvas.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (_hueDragging) pickHueFromBar(e.touches[0]);
+    });
+    dom.hueBarCanvas.addEventListener('touchend', () => { _hueDragging = false; });
+
+    // Hex input
+    dom.colorHexInput.addEventListener('input', () => {
+        let val = dom.colorHexInput.value.trim();
+        if (!val.startsWith('#')) val = '#' + val;
+        if (/^#[0-9A-Fa-f]{6}$/.test(val)) {
+            const rgb = hexToRgbValues(val);
+            if (rgb) {
+                const [h] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+                state.currentHue = h;
+                drawSLCanvas(h);
+                updateColorUI(val);
+            }
+        }
+    });
+
+    dom.colorHexInput.addEventListener('blur', () => {
+        let val = dom.colorHexInput.value.trim();
+        if (!val.startsWith('#')) val = '#' + val;
+        if (!/^#[0-9A-Fa-f]{6}$/.test(val)) {
+            dom.colorHexInput.value = state.signatureColor.toUpperCase();
+        }
+    });
 }
 
 function createTransparentSignature() {
@@ -843,6 +1572,47 @@ async function exportDocument() {
                     fontWeight: obj.fontWeight || 'normal',
                     color: obj.fill || '#000000',
                 });
+            } else if (obj.type === 'rect' && obj._pdfriendlyType) {
+                const scaleX = obj.scaleX || 1;
+                const scaleY = obj.scaleY || 1;
+                annotations.push({
+                    type: 'rect',
+                    page: pageNum - 1,
+                    x: obj.left / canvasW,
+                    y: obj.top / canvasH,
+                    width: (obj.width * scaleX) / canvasW,
+                    height: (obj.height * scaleY) / canvasH,
+                    fill: obj.fill || 'transparent',
+                    stroke: obj.stroke || 'transparent',
+                    strokeWidth: (obj.strokeWidth || 0) / state.scale,
+                    subtype: obj._pdfriendlyType,
+                });
+            } else if (obj.type === 'line' && obj._pdfriendlyType) {
+                annotations.push({
+                    type: 'line',
+                    page: pageNum - 1,
+                    x1: (obj.x1 + obj.left) / canvasW,
+                    y1: (obj.y1 + obj.top) / canvasH,
+                    x2: (obj.x2 + obj.left) / canvasW,
+                    y2: (obj.y2 + obj.top) / canvasH,
+                    stroke: obj.stroke || '#000000',
+                    strokeWidth: (obj.strokeWidth || 2) / state.scale,
+                    subtype: obj._pdfriendlyType,
+                });
+            } else if (obj.type === 'group' && obj._pdfriendlyType === 'arrow') {
+                const scaleX = obj.scaleX || 1;
+                const scaleY = obj.scaleY || 1;
+                annotations.push({
+                    type: 'arrow',
+                    page: pageNum - 1,
+                    x: obj.left / canvasW,
+                    y: obj.top / canvasH,
+                    width: (obj.width * scaleX) / canvasW,
+                    height: (obj.height * scaleY) / canvasH,
+                    stroke: '#E53935',
+                    strokeWidth: 2 / state.scale,
+                    subtype: 'arrow',
+                });
             }
         }
     }
@@ -855,6 +1625,7 @@ async function exportDocument() {
                 file_id: state.fileId,
                 annotations,
                 original_extension: state.originalExtension,
+                filename: state.currentFilename || 'belge.pdf',
             }),
         });
 
@@ -870,10 +1641,45 @@ async function exportDocument() {
             throw new Error('Export ID alınamadı');
         }
 
-        // Open the download URL — triggers native Save As dialog
-        window.open(`/api/download/${exportId}`, '_blank');
+        const downloadUrl = `/api/download/${exportId}`;
+        const suggestedName = (data.filename || state.currentFilename || 'belge.pdf').replace(/\.[^/.]+$/, "") + "_pdfriendly.pdf";
 
-        toast('Belge indirme başlatıldı');
+        // Native Save As flow
+        if (window.showSaveFilePicker) {
+            try {
+                const handle = await window.showSaveFilePicker({
+                    suggestedName: suggestedName,
+                    types: [{
+                        description: 'PDF Belgesi',
+                        accept: { 'application/pdf': ['.pdf'] },
+                    }],
+                });
+                const writable = await handle.createWritable();
+                const response = await fetch(downloadUrl);
+                const blob = await response.blob();
+                await writable.write(blob);
+                await writable.close();
+                toast('Dosya başarıyla kaydedildi');
+            } catch (err) {
+                if (err.name !== 'AbortError') {
+                    console.error('Save error:', err);
+                    // Fallback to simple download
+                    window.location.href = downloadUrl;
+                }
+            }
+        } else {
+            // Fallback for older browsers
+            const link = document.createElement('a');
+            link.href = downloadUrl;
+            link.download = suggestedName;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            toast('İndirme başlatıldı');
+        }
+
+        // Refresh recent files in background
+        loadRecentFiles();
     } catch (err) {
         console.error('Export error:', err);
         toast(err.message, 'error');
@@ -883,16 +1689,332 @@ async function exportDocument() {
 }
 
 // ============================================================
+// Keyboard Shortcuts
+// ============================================================
+function initKeyboardShortcuts() {
+    document.addEventListener('keydown', (e) => {
+        if (!state.fileId || !state.fabricCanvas) return;
+
+        // Undo: Ctrl+Z
+        if (e.ctrlKey && e.key.toLowerCase() === 'z') {
+            e.preventDefault();
+            undo();
+            return;
+        }
+
+        // Redo: Ctrl+Y or Ctrl+Shift+Z
+        if ((e.ctrlKey && e.key.toLowerCase() === 'y') || (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z')) {
+            e.preventDefault();
+            redo();
+            return;
+        }
+
+        // Signatures: Ctrl+1 through Ctrl+5
+        if (e.ctrlKey) {
+            const num = parseInt(e.key);
+            if (num >= 1 && num <= 5) {
+                e.preventDefault();
+                placeSignatureByIndex(num - 1);
+            }
+        }
+    });
+}
+
+function placeSignatureByIndex(index) {
+    if (index < 0 || index >= state.savedSignatures.length) {
+        toast(`${index + 1}. sırada kayıtlı imza yok`, 'error');
+        return;
+    }
+
+    const sig = state.savedSignatures[index];
+    state.activeSignatureDataUrl = sig.imageData;
+    dom.signaturesPanel.style.display = 'none';
+
+    exitAllModes();
+    state.signaturePlacementMode = true;
+    dom.btnPlaceSignature.style.display = 'inline-flex';
+    dom.btnPlaceSignature.classList.add('active');
+    enterPlacementMode();
+    toast(`"${sig.name}" seçildi (Ctrl+${index + 1}) — belge üzerine tıklayarak yerleştirin`);
+}
+
+// ============================================================
+// Markup Tools (Highlighter, Strikethrough, Underline)
+// ============================================================
+function activateDrawingTool(toolName, btn) {
+    if (!state.fabricCanvas) return;
+    if (state.activeTool === toolName) {
+        exitAllModes();
+        return;
+    }
+    exitAllModes();
+    state.activeTool = toolName;
+    btn.classList.add('active');
+    enterPlacementMode();
+}
+
+function initMarkupTools() {
+    dom.btnHighlight.addEventListener('click', (e) => {
+        e.preventDefault();
+        // Toggle highlighter — show color sub-menu
+        if (state.activeTool === 'highlight') {
+            exitAllModes();
+            return;
+        }
+        exitAllModes();
+        state.activeTool = 'highlight';
+        dom.btnHighlight.classList.add('active');
+        dom.highlightColors.style.display = 'flex';
+        enterPlacementMode();
+        toast('Vurgulayıcı aktif — belge üzerinde sürükleyin');
+    });
+
+    // Color swatches
+    dom.highlightColors.querySelectorAll('.hl-swatch').forEach(swatch => {
+        swatch.addEventListener('click', (e) => {
+            e.stopPropagation();
+            state.highlightColor = swatch.dataset.color;
+            dom.highlightColors.querySelectorAll('.hl-swatch').forEach(s => s.classList.remove('active'));
+            swatch.classList.add('active');
+        });
+    });
+    // Set default active
+    const defaultSwatch = dom.highlightColors.querySelector('.hl-swatch');
+    if (defaultSwatch) defaultSwatch.classList.add('active');
+
+    dom.btnStrikethrough.addEventListener('click', (e) => {
+        e.preventDefault();
+        activateDrawingTool('strikethrough', dom.btnStrikethrough);
+        if (state.activeTool === 'strikethrough') toast('Üstü çizili aktif — bir alan sürükleyin');
+    });
+
+    dom.btnUnderline.addEventListener('click', (e) => {
+        e.preventDefault();
+        activateDrawingTool('underline', dom.btnUnderline);
+        if (state.activeTool === 'underline') toast('Altı çizili aktif — bir alan sürükleyin');
+    });
+}
+
+// ============================================================
+// Shape Tools (Redact, Arrow, Rectangle)
+// ============================================================
+function initShapeTools() {
+    dom.btnRedact.addEventListener('click', (e) => {
+        e.preventDefault();
+        activateDrawingTool('redact', dom.btnRedact);
+        if (state.activeTool === 'redact') toast('Redaksiyon aktif — gizlenecek alanı sürükleyin');
+    });
+
+    dom.btnArrow.addEventListener('click', (e) => {
+        e.preventDefault();
+        activateDrawingTool('arrow', dom.btnArrow);
+        if (state.activeTool === 'arrow') toast('Ok çizimi aktif — başlangıç noktasından sürükleyin');
+    });
+
+    dom.btnRectangle.addEventListener('click', (e) => {
+        e.preventDefault();
+        activateDrawingTool('rectangle', dom.btnRectangle);
+        if (state.activeTool === 'rectangle') toast('Dikdörtgen çerçeve aktif — bir alan sürükleyin');
+    });
+}
+
+// ============================================================
+// Image Insert
+// ============================================================
+function initImageTool() {
+    dom.btnInsertImage.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (!state.fabricCanvas) return;
+        exitAllModes();
+        dom.imageInput.click();
+    });
+
+    dom.imageInput.addEventListener('change', () => {
+        const file = dom.imageInput.files[0];
+        if (!file) return;
+        if (!file.type.startsWith('image/')) {
+            toast('Yalnızca resim dosyaları desteklenir', 'error');
+            return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            fabric.Image.fromURL(ev.target.result, (img) => {
+                // Scale to reasonable size if too large
+                const maxDim = 300;
+                if (img.width > maxDim || img.height > maxDim) {
+                    const scaleFactor = maxDim / Math.max(img.width, img.height);
+                    img.scale(scaleFactor);
+                }
+
+                img.set({
+                    left: 50,
+                    top: 50,
+                    cornerColor: '#6C63FF',
+                    cornerStrokeColor: '#6C63FF',
+                    borderColor: '#6C63FF',
+                    cornerSize: 10,
+                    transparentCorners: false,
+                    cornerStyle: 'circle',
+                });
+
+                state.fabricCanvas.add(img);
+                state.fabricCanvas.setActiveObject(img);
+                state.fabricCanvas.renderAll();
+                pushToHistory();
+                toast('Resim eklendi — sürükleyip boyutlandırabilirsiniz');
+            });
+        };
+        reader.readAsDataURL(file);
+        dom.imageInput.value = ''; // Reset so same file can be re-selected
+    });
+}
+
+// ============================================================
+// Page Management (Rotate, Delete)
+// ============================================================
+function initPageManagement() {
+    // Undo button
+    if (dom.btnUndo) {
+        dom.btnUndo.addEventListener('click', (e) => {
+            e.preventDefault();
+            undo();
+        });
+    }
+
+    if (dom.btnRedo) {
+        dom.btnRedo.addEventListener('click', (e) => {
+            e.preventDefault();
+            redo();
+        });
+    }
+
+    dom.btnRotatePage.addEventListener('click', async () => {
+        if (!state.fileId) return;
+
+        // Save existing annotations BEFORE rotating so we can transform them
+        saveCurrentPageAnnotations();
+        const currentAnns = state.pageAnnotations[state.currentPage];
+
+        showLoading('Sayfa döndürülüyor...');
+        try {
+            const res = await fetch('/api/rotate-page', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    file_id: state.fileId,
+                    page: state.currentPage - 1,
+                    degrees: 90,
+                }),
+            });
+
+            const data = await res.json().catch(() => ({ detail: 'Sunucu hatası (JSON değil)' }));
+            if (!res.ok) {
+                throw new Error(data.detail || 'Döndürme hatası');
+            }
+
+            // Transform existing objects if they exist
+            if (currentAnns && currentAnns.objects && currentAnns.objects.length > 0) {
+                // We need the current canvas dimensions to transform
+                // (x, y) -> (h - y - obj_h, x) for 90 deg clockwise
+                const w = state.fabricCanvas.width;
+                const h = state.fabricCanvas.height;
+
+                currentAnns.objects.forEach(obj => {
+                    const oldX = obj.left;
+                    const oldY = obj.top;
+                    const objW = (obj.width * (obj.scaleX || 1));
+                    const objH = (obj.height * (obj.scaleY || 1));
+
+                    obj.left = h - oldY - objH;
+                    obj.top = oldX;
+                    obj.angle = (obj.angle || 0) + 90;
+                });
+                state.pageAnnotations[state.currentPage] = currentAnns;
+            }
+
+            // Reload PDF from scratch
+            await loadPDF(true); // SKIP SAVE to keep our transformed annotations in state.pageAnnotations
+            toast('Sayfa 90° döndürüldü ve işaretlemeler korundu');
+        } catch (err) {
+            toast(err.message, 'error');
+        } finally {
+            hideLoading();
+        }
+    });
+
+    dom.btnDeletePage.addEventListener('click', async () => {
+        if (!state.fileId) return;
+        if (state.totalPages <= 1) {
+            toast('Son sayfa silinemez', 'error');
+            return;
+        }
+        if (!confirm(`Sayfa ${state.currentPage} silinecek. Bu işlem geri alınamaz. Emin misiniz?`)) {
+            return;
+        }
+        showLoading('Sayfa siliniyor...');
+        try {
+            const res = await fetch('/api/delete-page', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    file_id: state.fileId,
+                    page: state.currentPage - 1,
+                }),
+            });
+
+            const data = await res.json().catch(() => ({ detail: 'Sunucu hatası (JSON değil)' }));
+            if (!res.ok) {
+                throw new Error(data.detail || 'Silme hatası');
+            }
+
+            // Remove annotations for the deleted page and shift subsequent ones
+            const oldAnnotations = { ...state.pageAnnotations };
+            state.pageAnnotations = {};
+            for (const [key, val] of Object.entries(oldAnnotations)) {
+                const pageNum = parseInt(key);
+                if (pageNum < state.currentPage) {
+                    state.pageAnnotations[pageNum] = val;
+                } else if (pageNum > state.currentPage) {
+                    state.pageAnnotations[pageNum - 1] = val;
+                }
+            }
+            state.totalPages = data.page_count;
+            dom.totalPages.textContent = state.totalPages;
+            // Adjust current page if needed
+            if (state.currentPage > state.totalPages) {
+                state.currentPage = state.totalPages;
+            }
+            // Reload PDF
+            await loadPDF(true);
+            toast('Sayfa silindi');
+        } catch (err) {
+            toast(err.message, 'error');
+        } finally {
+            hideLoading();
+        }
+    });
+}
+
+// ============================================================
 // Init
 // ============================================================
 document.addEventListener('DOMContentLoaded', async () => {
-    console.log('PDFriendly v6 loaded');
+    console.log('PDFriendly v9 loaded');
     initUpload();
     initPageNav();
     initSignaturePad();
     initTextTool();
+    initMarkupTools();
+    initShapeTools();
+    initImageTool();
+    initPageManagement();
     initExport();
+    initKeyboardShortcuts();
 
     // Load saved signatures on startup
     await loadSavedSignatures();
+
+    // Load recent files for home screen
+    await loadRecentFiles();
 });
