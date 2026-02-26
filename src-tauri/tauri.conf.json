@@ -7,7 +7,7 @@
     "beforeBuildCommand": "",
     "beforeDevCommand": "",
     "frontendDist": "../static",
-    "devUrl": "../static"
+    "devUrl": "http://localhost:1420"
   },
   "app": {
     "windows": [

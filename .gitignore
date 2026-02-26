@@ -28,3 +28,5 @@ desktop.ini
 
 # Local data (signatures are user-specific)
 # Users will have their own ~/.pdfriendly/ folder
+node_modules/
+
